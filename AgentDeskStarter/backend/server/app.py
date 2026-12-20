@@ -14,8 +14,7 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, cre
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./agentdesk.db")
-# Render PostgreSQL URLs may use the generic postgres:// or postgresql:// scheme.
-# Use SQLAlchemy's psycopg v3 dialect when connecting to PostgreSQL.
+# Render may provide postgres:// or postgresql://. Use psycopg 3 explicitly.
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
 elif DATABASE_URL.startswith("postgresql://"):
@@ -136,8 +135,8 @@ def login(body: LoginIn, db: Session = Depends(db_session)):
         raise HTTPException(401, "Invalid username or password")
     try: ph.verify(row.password_hash, body.password)
     except VerifyMismatchError: raise HTTPException(401, "Invalid username or password")
-    if row.role == "AGENT" and (not row.phone_verified or not row.email_verified):
-        raise HTTPException(403, "Verify your phone number and email before administrator approval")
+    if row.role == "AGENT" and not row.email_verified:
+        raise HTTPException(403, "Verify your email before administrator approval")
     if row.state != "APPROVED": raise HTTPException(403, f"Account is {row.state.lower()}")
     row.last_login_at = datetime.now(timezone.utc); audit(db, row.id, row.id, "LOGIN"); db.commit()
     return TokenOut(access_token=issue_token(row), expires_in=TOKEN_MINUTES * 60)
@@ -175,8 +174,8 @@ def agent_activity(agent_id: int, offset: int = 0, limit: int = Query(default=50
 def change_state(agent_id: int, target_state: str, action: str, reason: str, admin: Account, db: Session):
     row = db.get(Account, agent_id)
     if not row or row.role != "AGENT": raise HTTPException(404, "Agent not found")
-    if target_state == "APPROVED" and not (row.phone_verified and row.email_verified):
-        raise HTTPException(409, "Cannot approve until phone OTP and email confirmation are verified")
+    if target_state == "APPROVED" and not row.email_verified:
+        raise HTTPException(409, "Cannot approve until email confirmation is verified")
     if target_state == "REACTIVATED":
         if row.state != "SUSPENDED": raise HTTPException(409, "Only suspended agents can be reactivated")
         row.state = "APPROVED"
