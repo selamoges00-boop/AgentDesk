@@ -1,6 +1,8 @@
 """AgentDesk starter API. Configure a real OTP/email provider before production."""
 from __future__ import annotations
 import os
+import smtplib
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -97,7 +99,80 @@ def issue_token(account: Account) -> str:
     now = datetime.now(timezone.utc)
     return jwt.encode({"sub": str(account.id), "role": account.role, "iss": JWT_ISSUER,
                        "iat": now, "exp": now + timedelta(minutes=TOKEN_MINUTES)}, JWT_SECRET, algorithm="HS256")
+def send_verification_email(account: Account):
+    now = datetime.now(timezone.utc)
 
+    token = jwt.encode(
+        {
+            "sub": str(account.id),
+            "purpose": "email_verification",
+            "iss": JWT_ISSUER,
+            "iat": now,
+            "exp": now + timedelta(hours=24)
+        },
+        JWT_SECRET,
+        algorithm="HS256"
+    )
+
+    verification_url = (
+        "https://agentdesk-api-og6t.onrender.com"
+        "/v1/auth/verify-email?token=" + token
+    )
+
+    message = EmailMessage()
+    message["Subject"] = "Verify your AgentDesk email"
+    message["From"] = os.getenv("SMTP_USER")
+    message["To"] = account.email
+    message.set_content(
+        "Welcome to AgentDesk!\n\n"
+        "Click this link to verify your email:\n"
+        f"{verification_url}\n\n"
+        "This link expires in 24 hours."
+    )
+
+    with smtplib.SMTP(
+        os.getenv("SMTP_HOST"),
+        int(os.getenv("SMTP_PORT", "587"))
+    ) as server:
+        server.starttls()
+        server.login(
+            os.getenv("SMTP_USER"),
+            os.getenv("SMTP_PASSWORD").replace(" ", "")
+        )
+        server.send_message(message)
+@app.get("/v1/auth/verify-email")
+def verify_email(token: str, db: Session = Depends(db_session)):
+    try:
+        payload = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=["HS256"],
+            issuer=JWT_ISSUER
+        )
+
+        if payload.get("purpose") != "email_verification":
+            raise HTTPException(400, "Invalid verification link")
+
+        account_id = int(payload["sub"])
+
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(400, "Verification link has expired")
+    except (jwt.PyJWTError, ValueError, KeyError):
+        raise HTTPException(400, "Invalid verification link")
+
+    account = db.get(Account, account_id)
+
+    if not account:
+        raise HTTPException(404, "Account not found")
+
+    if account.email_verified:
+        return {"message": "Email already verified"}
+
+    account.email_verified = True
+    audit(db, None, account.id, "EMAIL_VERIFIED", "Email confirmed")
+    db.commit()
+
+    return {"message": "Email successfully verified. Await administrator approval."}
 def current_account(creds: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(db_session)) -> Account:
     if not creds: raise HTTPException(401, "Authentication required")
     try: payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=["HS256"], issuer=JWT_ISSUER)
@@ -123,10 +198,11 @@ def register(body: RegisterIn, db: Session = Depends(db_session)):
     row = Account(username=username, phone=phone, email=email, password_hash=ph.hash(body.password),
                   role="AGENT", state="PENDING", phone_verified=False, email_verified=False)
     db.add(row); db.commit(); db.refresh(row)
-    audit(db, None, row.id, "AGENT_REGISTERED", "Awaiting phone and email verification")
+    send_verification_email(row)
+    audit(db, None, row.id, "AGENT_REGISTERED", "Awaiting email verification")
     db.commit()
     return {"agent_id": row.id, "state": row.state,
-            "message": "Registration received. Phone OTP and email confirmation delivery must be configured before this account can be approved."}
+            "message": "Registration received. Check your email to verify your account. Administrator approval is also required."}
 
 @app.post("/v1/auth/login", response_model=TokenOut)
 def login(body: LoginIn, db: Session = Depends(db_session)):

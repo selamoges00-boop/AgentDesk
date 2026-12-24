@@ -25,6 +25,10 @@ import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
+import androidx.compose.material3.ExperimentalMaterial3Api
+
+import kotlinx.coroutines.launch
+
 private val Ink = Color(0xFF17233B)
 private val Blue = Color(0xFF315CE8)
 private val Pale = Color(0xFFF4F6FB)
@@ -43,7 +47,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun AgentDeskApp(context: Context) {
+    val scope = rememberCoroutineScope()
     val profiles = remember { mutableStateListOf<AgentProfile>().apply { addAll(loadProfiles(context)) } }
     var activeAgent by remember { mutableStateOf<String?>(null) }
     var adminPreview by remember { mutableStateOf(false) }
@@ -65,25 +71,43 @@ private fun AgentDeskApp(context: Context) {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AGENT_PORTAL)))
                     notice = "The official portal opened in your browser. Portal login does not connect this app to its private services."
                 },
-                onAuth = { username, password ->
+                onAuth = { username, phone, email, password ->
                     val name = username.trim()
-                    if (mode == AuthMode.CREATE) {
-                        if (name.length < 3 || password.length < 8) {
-                            notice = "Use a username of at least 3 characters and a password of at least 8 characters."
-                        } else if (accountExists(context, name)) {
-                            notice = "That AgentDesk username already exists on this device."
-                        } else {
-                            createAccount(context, name, password)
-                            if (profiles.none { it.username.equals(name, true) }) profiles.add(AgentProfile(name))
-                            activeAgent = name
-                            notice = ""
+
+                    scope.launch {
+                        try {
+                            if (mode == AuthMode.CREATE) {
+                                if (name.length < 3 || password.length < 8) {
+                                    notice = "Username must be at least 3 characters and password at least 8 characters."
+                                } else if (phone.isBlank() || !email.contains("@")) {
+                                    notice = "Enter a valid phone number and email address."
+                                } else {
+                                    val response = ApiClient.api.register(
+                                        RegisterRequest(name, phone.trim(), email.trim(), password)
+                                    )
+
+                                    notice = if (response.isSuccessful) {
+                                        "Registration submitted. Email verification and admin approval are required."
+                                    } else {
+                                        response.errorBody()?.string() ?: "Registration failed. Please try again."
+                                    }
+                                }
+                            } else {
+                                val response = ApiClient.api.login(
+                                    LoginRequest(name, password)
+                                )
+
+                                if (response.isSuccessful) {
+                                    activeAgent = name
+                                    notice = ""
+                                } else {
+                                    notice = response.errorBody()?.string()
+                                        ?: "Login failed. Check your details and account status."
+                                }
+                            }
+                        } catch (e: Exception) {
+                            notice = "Connection error: ${e.message ?: "Please try again."}"
                         }
-                    } else {
-                        if (verifyAccount(context, name, password)) {
-                            if (profiles.none { it.username.equals(name, true) }) profiles.add(AgentProfile(name))
-                            activeAgent = name
-                            notice = ""
-                        } else notice = "AgentDesk username or password is incorrect."
                     }
                 }
             )
@@ -130,9 +154,12 @@ private fun AgentDeskApp(context: Context) {
 private fun AuthScreen(
     profiles: List<AgentProfile>, mode: AuthMode, notice: String,
     onModeChange: (AuthMode) -> Unit, onPortal: () -> Unit,
-    onAdminPreview: () -> Unit, onAuth: (String, String) -> Unit
+    onAdminPreview: () -> Unit,
+    onAuth: (String, String, String, String) -> Unit
 ) {
     var username by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("AgentDesk", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Ink)
@@ -148,8 +175,29 @@ private fun AuthScreen(
         OutlinedTextField(username, { username = it }, label = { Text("AgentDesk username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+        if (mode == AuthMode.CREATE) {
+            OutlinedTextField(
+                phone,
+                { phone = it },
+                label = { Text("Phone number") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedTextField(
+                email,
+                { email = it },
+                label = { Text("Email address") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(8.dp))
+        }
         Spacer(Modifier.height(12.dp))
-        Button(onClick = { onAuth(username, password); password = "" }, enabled = username.isNotBlank() && password.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = { onAuth(username, phone, email, password); password = "" }, enabled = username.isNotBlank() && password.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
             Text(if (mode == AuthMode.SIGN_IN) "Sign in" else "Create account")
         }
         if (notice.isNotBlank()) Text(notice, color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
