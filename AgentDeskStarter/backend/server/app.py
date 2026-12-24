@@ -188,21 +188,54 @@ def admin_account(account: Account = Depends(current_account)) -> Account:
 @app.get("/health")
 def health(): return {"status": "ok", "service": "agentdesk-api"}
 
-@app.post("/v1/auth/register", status_code=202)
+
+@app.post("/v1/auth/register")
 def register(body: RegisterIn, db: Session = Depends(db_session)):
     username = body.username.strip()
     phone = body.phone.strip()
     email = str(body.email).strip().lower()
-    if db.query(Account).filter(or_(Account.username.ilike(username), Account.phone == phone, Account.email == email)).first():
-        raise HTTPException(409, "Username, phone number, or email is already registered")
-    row = Account(username=username, phone=phone, email=email, password_hash=ph.hash(body.password),
-                  role="AGENT", state="PENDING", phone_verified=False, email_verified=False)
-    db.add(row); db.commit(); db.refresh(row)
-    send_verification_email(row)
+
+    if db.query(Account).filter(
+        or_(
+            Account.username.ilike(username),
+            Account.phone == phone,
+            Account.email == email
+        )
+    ).first():
+        raise HTTPException(
+            409,
+            "Username, phone number, or email is already registered"
+        )
+
+    row = Account(
+        username=username,
+        phone=phone,
+        email=email,
+        password_hash=ph.hash(body.password),
+        role="AGENT",
+        state="PENDING",
+        phone_verified=False,
+        email_verified=False
+    )
+
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+
     audit(db, None, row.id, "AGENT_REGISTERED", "Awaiting email verification")
     db.commit()
-    return {"agent_id": row.id, "state": row.state,
-            "message": "Registration received. Check your email to verify your account. Administrator approval is also required."}
+
+    try:
+        send_verification_email(row)
+        message = "Registration received. Check your email to verify your account. Administrator approval is also required."
+    except Exception:
+        message = "Registration received, but the verification email could not be sent. Please contact the administrator."
+
+    return {
+        "agent_id": row.id,
+        "state": row.state,
+        "message": message
+    }
 
 @app.post("/v1/auth/login", response_model=TokenOut)
 def login(body: LoginIn, db: Session = Depends(db_session)):
